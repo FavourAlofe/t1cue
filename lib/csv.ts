@@ -1,8 +1,10 @@
 import type { MealLog } from "./types";
 
-function csvEscape(value: string | number | undefined): string {
-  const text = value === undefined ? "" : String(value);
-  if (/[",\n]/.test(text)) return `"${text.replaceAll('"', '""')}"`;
+function csvEscape(value: string | number | null | undefined): string {
+  let text = value === undefined || value === null ? "" : String(value);
+  // Stop spreadsheets running text such as "=HYPERLINK(...)" as a formula.
+  if (typeof value === "string" && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  if (/[",\r\n]/.test(text)) return `"${text.replaceAll('"', '""')}"`;
   return text;
 }
 
@@ -50,12 +52,13 @@ export function mealsToCsv(meals: MealLog[]): string {
   return [headers.join(","), ...rows].join("\n");
 }
 
-export function downloadCsv(filename: string, csv: string) {
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+export function downloadText(filename: string, text: string, type: string) {
+  const blob = new Blob([text], { type: `${type};charset=utf-8` });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
   link.click();
-  URL.revokeObjectURL(url);
+  // Give the browser time to start reading the file.
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { LEDGER_FIELDS, mealsForDay, sumMacros } from "@/lib/macros";
+import { LEDGER_FIELDS, mealsForDay, sumMacro } from "@/lib/macros";
 import type { DailyTargets, MealLog } from "@/lib/types";
 
 export function DailyLedger({
@@ -12,7 +12,7 @@ export function DailyLedger({
   targets: DailyTargets;
   now: number;
 }) {
-  const totals = sumMacros(now ? mealsForDay(meals, now) : []);
+  const today = now ? mealsForDay(meals, now) : [];
 
   return (
     <section className="rounded-3xl border border-line bg-surface p-4">
@@ -22,17 +22,17 @@ export function DailyLedger({
       </div>
       <div className="space-y-3">
         {LEDGER_FIELDS.map((field) => {
-          const used = totals[field.key];
-          const target = targets[field.key] || 0;
-          const pct = target > 0 ? Math.min(100, (used / target) * 100) : 0;
+          const { value: used, unknownCount } = sumMacro(today, field.key);
+          const target = targets[field.key];
+          const pct = target ? Math.min(100, (used / target) * 100) : 0;
           return (
             <div key={field.key}>
               <div className="mb-1 flex justify-between text-sm">
                 <span>{field.label}</span>
                 <span className="text-muted">
                   {used}
-                  {field.unit} / {target}
                   {field.unit}
+                  {target ? ` / ${target}${field.unit}` : ""}
                 </span>
               </div>
               <div className="h-2 overflow-hidden rounded-full bg-accent-soft">
@@ -41,6 +41,13 @@ export function DailyLedger({
                   style={{ width: `${pct}%` }}
                 />
               </div>
+              {unknownCount > 0 ? (
+                <p className="mt-1 text-xs text-muted">
+                  At least this much: {unknownCount}{" "}
+                  {unknownCount === 1 ? "meal has" : "meals have"} no{" "}
+                  {field.label.toLowerCase()} value.
+                </p>
+              ) : null}
             </div>
           );
         })}

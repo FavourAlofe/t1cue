@@ -1,13 +1,13 @@
-import type { Macros, MealLog } from "./types";
+import type { Macros, MacroValue, MealLog } from "./types";
 
 export const EMPTY_MACROS: Macros = {
-  carbsG: 0,
-  sugarG: 0,
-  fiberG: 0,
-  netCarbsG: 0,
-  proteinG: 0,
-  fatG: 0,
-  calories: 0,
+  carbsG: null,
+  sugarG: null,
+  fiberG: null,
+  netCarbsG: null,
+  proteinG: null,
+  fatG: null,
+  calories: null,
 };
 
 export const DEFAULT_TARGETS: Macros = {
@@ -42,60 +42,71 @@ export const LEDGER_FIELDS: { key: keyof Macros; label: string; unit: string }[]
   ];
 
 export function round1(value: number): number {
-  return Math.round((Number.isFinite(value) ? value : 0) * 10) / 10;
+  return Math.round(value * 10) / 10;
 }
 
-export function clampMacro(value: unknown): number {
-  const n = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(n) || n < 0) return 0;
+/** Reads a macro. Anything missing or invalid becomes `null` (unknown), never 0. */
+export function readMacro(value: unknown): MacroValue {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  if (typeof value === "string" && value.trim() === "") return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return null;
   return round1(Math.min(n, 10000));
 }
 
-export function normalizeMacros(input: Partial<Macros> | undefined): Macros {
-  const carbsG = clampMacro(input?.carbsG);
-  const fiberG = clampMacro(input?.fiberG);
-  const netCarbsG =
-    input?.netCarbsG === undefined
-      ? round1(Math.max(0, carbsG - fiberG))
-      : clampMacro(input.netCarbsG);
+export function deriveNetCarbs(carbsG: MacroValue, fiberG: MacroValue): MacroValue {
+  if (carbsG === null || fiberG === null) return null;
+  return round1(Math.max(0, carbsG - fiberG));
+}
+
+/** Derives net carbs only when the field is absent. An explicit `null` stays unknown. */
+export function normalizeMacros(
+  input: Partial<Record<keyof Macros, unknown>> | undefined,
+): Macros {
+  const carbsG = readMacro(input?.carbsG);
+  const fiberG = readMacro(input?.fiberG);
 
   return {
     carbsG,
-    sugarG: clampMacro(input?.sugarG),
+    sugarG: readMacro(input?.sugarG),
     fiberG,
-    netCarbsG,
-    proteinG: clampMacro(input?.proteinG),
-    fatG: clampMacro(input?.fatG),
-    calories: clampMacro(input?.calories),
+    netCarbsG:
+      input?.netCarbsG === undefined
+        ? deriveNetCarbs(carbsG, fiberG)
+        : readMacro(input.netCarbsG),
+    proteinG: readMacro(input?.proteinG),
+    fatG: readMacro(input?.fatG),
+    calories: readMacro(input?.calories),
   };
 }
 
-export function addMacros(a: Macros, b: Macros): Macros {
-  return normalizeMacros({
-    carbsG: a.carbsG + b.carbsG,
-    sugarG: a.sugarG + b.sugarG,
-    fiberG: a.fiberG + b.fiberG,
-    netCarbsG: a.netCarbsG + b.netCarbsG,
-    proteinG: a.proteinG + b.proteinG,
-    fatG: a.fatG + b.fatG,
-    calories: a.calories + b.calories,
-  });
+export function scaleMacros(macros: Macros, factor: number): Macros {
+  const scaled = { ...macros };
+  for (const { key } of MACRO_FIELDS) {
+    const value = macros[key];
+    scaled[key] = value === null ? null : round1(value * factor);
+  }
+  return scaled;
 }
 
-export function scaleMacros(macros: Macros, factor: number): Macros {
-  return normalizeMacros({
-    carbsG: macros.carbsG * factor,
-    sugarG: macros.sugarG * factor,
-    fiberG: macros.fiberG * factor,
-    netCarbsG: macros.netCarbsG * factor,
-    proteinG: macros.proteinG * factor,
-    fatG: macros.fatG * factor,
-    calories: macros.calories * factor,
-  });
+/** Macros for a typed weight. Without a valid weight every value is unknown. */
+export function macrosForGrams(per100g: Macros, grams: string): Macros {
+  const weight = readMacro(grams);
+  if (weight === null || weight === 0) return EMPTY_MACROS;
+  return scaleMacros(per100g, weight / 100);
+}
+
+export function hasAnyMacro(macros: Macros): boolean {
+  return MACRO_FIELDS.some(({ key }) => macros[key] !== null);
+}
+
+export function formatMacro(value: MacroValue, unit = "g"): string {
+  if (value === null) return "unknown";
+  return unit === "g" ? `${value}g` : `${value} ${unit}`;
 }
 
 export function isSlowAbsorption(macros: Pick<Macros, "fatG" | "proteinG">) {
-  return macros.fatG >= 25 || macros.proteinG >= 30;
+  return (macros.fatG ?? 0) >= 25 || (macros.proteinG ?? 0) >= 30;
 }
 
 export function startOfLocalDay(ts: number): number {
@@ -106,12 +117,28 @@ export function startOfLocalDay(ts: number): number {
 
 export function mealsForDay(meals: MealLog[], now: number) {
   const dayStart = startOfLocalDay(now);
-  const dayEnd = dayStart + 24 * 60 * 60 * 1000;
+  // Step by calendar day: days are 23 or 25 hours long when clocks change.
+  const next = new Date(dayStart);
+  next.setDate(next.getDate() + 1);
+  const dayEnd = next.getTime();
   return meals.filter((meal) => meal.createdAt >= dayStart && meal.createdAt < dayEnd);
 }
 
-export function sumMacros(meals: MealLog[]): Macros {
-  return meals.reduce((acc, meal) => addMacros(acc, meal), EMPTY_MACROS);
+export type MacroTotal = {
+  value: number;
+  /** How many meals had no value for this field, so the total is a minimum. */
+  unknownCount: number;
+};
+
+export function sumMacro(meals: MealLog[], key: keyof Macros): MacroTotal {
+  let value = 0;
+  let unknownCount = 0;
+  for (const meal of meals) {
+    const amount = meal[key];
+    if (amount === null || amount === undefined) unknownCount += 1;
+    else value += amount;
+  }
+  return { value: round1(value), unknownCount };
 }
 
 export function createId(): string {

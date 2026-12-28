@@ -1,4 +1,4 @@
-import { clampMacro, normalizeMacros } from "./macros";
+import { normalizeMacros } from "./macros.ts";
 import type { Confidence, FoodItem, VisionEstimate } from "./types";
 
 const CONFIDENCE: Confidence[] = ["high", "medium", "low"];
@@ -7,6 +7,11 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object"
     ? (value as Record<string, unknown>)
     : null;
+}
+
+/** Models sometimes send an explicit null here, which would block the derivation. */
+function readMacros(source: Record<string, unknown>) {
+  return normalizeMacros({ ...source, netCarbsG: source.netCarbsG ?? undefined });
 }
 
 function parseItem(value: unknown): FoodItem | null {
@@ -20,15 +25,7 @@ function parseItem(value: unknown): FoodItem | null {
       typeof record.portion === "string"
         ? record.portion.trim().slice(0, 80)
         : undefined,
-    ...normalizeMacros({
-      carbsG: clampMacro(record.carbsG),
-      sugarG: clampMacro(record.sugarG),
-      fiberG: clampMacro(record.fiberG),
-      netCarbsG: clampMacro(record.netCarbsG),
-      proteinG: clampMacro(record.proteinG),
-      fatG: clampMacro(record.fatG),
-      calories: clampMacro(record.calories),
-    }),
+    ...readMacros(record),
   };
 }
 
@@ -41,21 +38,16 @@ export function parseVisionEstimate(raw: unknown): VisionEstimate {
     ? record.items.map(parseItem).filter((item): item is FoodItem => item !== null)
     : [];
 
-  const confidence = CONFIDENCE.includes(record.confidence as Confidence)
-    ? (record.confidence as Confidence)
-    : "low";
+  const totals = readMacros(totalsSource);
+  // An estimate without carbs is never better than low confidence.
+  const confidence =
+    totals.carbsG !== null && CONFIDENCE.includes(record.confidence as Confidence)
+      ? (record.confidence as Confidence)
+      : "low";
 
   return {
     items,
-    totals: normalizeMacros({
-      carbsG: clampMacro(totalsSource.carbsG),
-      sugarG: clampMacro(totalsSource.sugarG),
-      fiberG: clampMacro(totalsSource.fiberG),
-      netCarbsG: clampMacro(totalsSource.netCarbsG),
-      proteinG: clampMacro(totalsSource.proteinG),
-      fatG: clampMacro(totalsSource.fatG),
-      calories: clampMacro(totalsSource.calories),
-    }),
+    totals,
     confidence,
     notes:
       typeof record.notes === "string" ? record.notes.slice(0, 280) : undefined,
@@ -85,6 +77,6 @@ Return ONLY JSON with this shape:
 Rules:
 - Estimate visible foods and portions.
 - netCarbsG should be max(0, carbsG - fiberG) unless the food is known otherwise.
-- Use numbers, not strings, for macros.
+- Use numbers, not strings, for macros. If you cannot estimate a value, use null. Never use 0 to mean unknown.
 - Do not give insulin, dosing, or medical advice.
-- If the image is not food, return zeros, empty items, and confidence "low".`;
+- If the image is not food, return null for every macro, empty items, and confidence "low".`;

@@ -1,8 +1,11 @@
 import { DEFAULT_TARGETS, normalizeMacros } from "./macros";
+import { parseSiteReminder } from "./site-reminder";
 import type {
   ActiveTimer,
+  LastWait,
   MealLog,
   Settings,
+  SiteReminder,
   ThemePreference,
 } from "./types";
 
@@ -10,8 +13,13 @@ const KEYS = {
   meals: "t1cue.meals.v1",
   timers: "t1cue.timers.v1",
   settings: "t1cue.settings.v1",
-  onboarded: "t1cue.onboarded.v1",
+  // v2: everyone sees the terms and privacy policy once.
+  onboarded: "t1cue.onboarded.v2",
+  lastWait: "t1cue.last-wait.v1",
+  site: "t1cue.site.v1",
 } as const;
+
+const RETIRED_KEYS = ["t1cue.onboarded.v1"];
 
 const STORE_EVENT = "t1cue-store";
 
@@ -19,6 +27,7 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: "system",
   targets: DEFAULT_TARGETS,
   notificationsEnabled: false,
+  photoConsent: false,
 };
 
 function readJson<T>(key: string, fallback: T): T {
@@ -32,9 +41,15 @@ function readJson<T>(key: string, fallback: T): T {
   }
 }
 
-function writeJson(key: string, value: unknown) {
-  window.localStorage.setItem(key, JSON.stringify(value));
+/** Returns false when the browser refuses to save (storage full or blocked). */
+function writeJson(key: string, value: unknown): boolean {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    return false;
+  }
   window.dispatchEvent(new Event(STORE_EVENT));
+  return true;
 }
 
 export function subscribeStore(onStoreChange: () => void) {
@@ -52,7 +67,7 @@ export function loadMeals(): MealLog[] {
 }
 
 export function saveMeals(meals: MealLog[]) {
-  writeJson(KEYS.meals, meals);
+  return writeJson(KEYS.meals, meals);
 }
 
 export function loadTimers(): ActiveTimer[] {
@@ -61,7 +76,7 @@ export function loadTimers(): ActiveTimer[] {
 }
 
 export function saveTimers(timers: ActiveTimer[]) {
-  writeJson(KEYS.timers, timers);
+  return writeJson(KEYS.timers, timers);
 }
 
 export function loadSettings(): Settings {
@@ -75,6 +90,7 @@ export function loadSettings(): Settings {
     theme,
     targets: normalizeMacros({ ...DEFAULT_TARGETS, ...stored.targets }),
     notificationsEnabled: Boolean(stored.notificationsEnabled),
+    photoConsent: stored.photoConsent === true,
   };
 }
 
@@ -90,8 +106,16 @@ export function saveOnboarded(value: boolean) {
   writeJson(KEYS.onboarded, value);
 }
 
+export function saveLastWait(wait: LastWait | null) {
+  return writeJson(KEYS.lastWait, wait);
+}
+
+export function saveSiteReminder(reminder: SiteReminder | null) {
+  return writeJson(KEYS.site, reminder);
+}
+
 export function clearAllLocalData() {
-  Object.values(KEYS).forEach((key) => window.localStorage.removeItem(key));
+  [...Object.values(KEYS), ...RETIRED_KEYS].forEach((key) => window.localStorage.removeItem(key));
   window.dispatchEvent(new Event(STORE_EVENT));
 }
 
@@ -111,6 +135,10 @@ let timersRaw = "";
 let settingsCache: Settings = DEFAULT_SETTINGS;
 let settingsRaw = "";
 let onboardedCache = false;
+let lastWaitCache: LastWait | null = null;
+let lastWaitRaw = "";
+let siteCache: SiteReminder | null = null;
+let siteRaw = "";
 
 export function getMealsSnapshot(): MealLog[] {
   const raw = window.localStorage.getItem(KEYS.meals) ?? "";
@@ -143,6 +171,22 @@ export function getOnboardedSnapshot(): boolean {
   return onboardedCache;
 }
 
+export function getLastWaitSnapshot(): LastWait | null {
+  const raw = window.localStorage.getItem(KEYS.lastWait) ?? "";
+  if (raw === lastWaitRaw) return lastWaitCache;
+  lastWaitRaw = raw;
+  lastWaitCache = readJson<LastWait | null>(KEYS.lastWait, null);
+  return lastWaitCache;
+}
+
+export function getSiteSnapshot(): SiteReminder | null {
+  const raw = window.localStorage.getItem(KEYS.site) ?? "";
+  if (raw === siteRaw) return siteCache;
+  siteRaw = raw;
+  siteCache = parseSiteReminder(readJson<unknown>(KEYS.site, null));
+  return siteCache;
+}
+
 const SERVER_MEALS: MealLog[] = [];
 const SERVER_TIMERS: ActiveTimer[] = [];
 
@@ -160,4 +204,8 @@ export function getServerSettings(): Settings {
 
 export function getServerOnboarded(): boolean {
   return false;
+}
+
+export function getServerNull(): null {
+  return null;
 }

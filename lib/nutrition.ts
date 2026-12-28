@@ -1,14 +1,5 @@
-import { normalizeMacros } from "./macros";
-import type { Macros, NutritionHit } from "./types";
-
-function num(value: unknown): number {
-  const n = typeof value === "number" ? value : Number(value);
-  return Number.isFinite(n) ? n : 0;
-}
-
-function macrosFromPer100(input: Partial<Macros>): Macros {
-  return normalizeMacros(input);
-}
+import { normalizeMacros, readMacro } from "./macros.ts";
+import type { NutritionHit } from "./types";
 
 export function mapUsdaFood(food: Record<string, unknown>): NutritionHit | null {
   const name = typeof food.description === "string" ? food.description : "";
@@ -20,7 +11,8 @@ export function mapUsdaFood(food: Record<string, unknown>): NutritionHit | null 
     const row = nutrient as Record<string, unknown>;
     const id = Number(row.nutrientId);
     const number = String(row.nutrientNumber ?? "");
-    const value = num(row.value ?? row.amount);
+    const value = readMacro(row.value ?? row.amount);
+    if (value === null) continue;
     if (Number.isFinite(id)) byId.set(id, value);
     if (number === "203") byId.set(1003, value);
     if (number === "204") byId.set(1004, value);
@@ -36,13 +28,13 @@ export function mapUsdaFood(food: Record<string, unknown>): NutritionHit | null 
     brand: typeof food.brandOwner === "string" ? food.brandOwner : undefined,
     source: "usda",
     servingLabel: "per 100 g",
-    per100g: macrosFromPer100({
-      carbsG: byId.get(1005) ?? 0,
-      sugarG: byId.get(2000) ?? 0,
-      fiberG: byId.get(1079) ?? 0,
-      proteinG: byId.get(1003) ?? 0,
-      fatG: byId.get(1004) ?? 0,
-      calories: byId.get(1008) ?? byId.get(2047) ?? 0,
+    per100g: normalizeMacros({
+      carbsG: byId.get(1005),
+      sugarG: byId.get(2000),
+      fiberG: byId.get(1079),
+      proteinG: byId.get(1003),
+      fatG: byId.get(1004),
+      calories: byId.get(1008) ?? byId.get(2048) ?? byId.get(2047),
     }),
   };
 }
@@ -58,6 +50,8 @@ export function mapOffProduct(product: Record<string, unknown>): NutritionHit | 
       ? (product.nutriments as Record<string, unknown>)
       : {};
 
+  const fiberG = readMacro(nutriments.fiber_100g);
+
   return {
     id: `off-${String(product.code ?? name)}`,
     name,
@@ -68,13 +62,16 @@ export function mapOffProduct(product: Record<string, unknown>): NutritionHit | 
         : undefined,
     source: "off",
     servingLabel: "per 100 g",
-    per100g: macrosFromPer100({
-      carbsG: num(nutriments.carbohydrates_100g),
-      sugarG: num(nutriments.sugars_100g),
-      fiberG: num(nutriments.fiber_100g),
-      proteinG: num(nutriments.proteins_100g),
-      fatG: num(nutriments.fat_100g),
-      calories: num(nutriments["energy-kcal_100g"]),
+    per100g: normalizeMacros({
+      carbsG: nutriments.carbohydrates_100g,
+      sugarG: nutriments.sugars_100g,
+      fiberG,
+      // Labels in many countries already leave fiber out of "carbohydrates".
+      // Subtracting it again would understate net carbs, so leave it unknown.
+      netCarbsG: fiberG === 0 ? undefined : null,
+      proteinG: nutriments.proteins_100g,
+      fatG: nutriments.fat_100g,
+      calories: nutriments["energy-kcal_100g"],
     }),
   };
 }

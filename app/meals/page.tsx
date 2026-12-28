@@ -1,17 +1,22 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import { Camera, Search, Utensils } from "lucide-react";
 import { DailyLedger } from "@/components/daily-ledger";
 import { MacroFields } from "@/components/macro-fields";
 import { useApp } from "@/components/providers";
 import { SlowAbsorptionAlert } from "@/components/slow-absorption-alert";
 import { fileToCompressedDataUrl } from "@/lib/image";
+import { VISION_PROVIDER } from "@/lib/legal";
 import {
   EMPTY_MACROS,
+  formatMacro,
+  hasAnyMacro,
+  macrosForGrams,
   normalizeMacros,
-  scaleMacros,
 } from "@/lib/macros";
+import { matchingWait } from "@/lib/timers";
 import type {
   Confidence,
   FoodItem,
@@ -32,8 +37,11 @@ const CATEGORIES: MealCategory[] = [
 
 type Tab = "photo" | "search" | "manual";
 
+type SavedMeal = { key: number; name: string; macros: Macros };
+
 export default function MealsPage() {
-  const { meals, settings, addMeal, startTimer, now } = useApp();
+  const { meals, settings, updateSettings, addMeal, lastWait, clearLastWait, now } =
+    useApp();
   const [tab, setTab] = useState<Tab>("manual");
   const [name, setName] = useState("");
   const [category, setCategory] = useState<MealCategory>("Lunch");
@@ -42,10 +50,15 @@ export default function MealsPage() {
   const [source, setSource] = useState<MealSource>("manual");
   const [confidence, setConfidence] = useState<Confidence | undefined>();
   const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<NutritionHit[]>([]);
+  const [selected, setSelected] = useState<NutritionHit | null>(null);
   const [grams, setGrams] = useState("100");
-  const [savedSlowMeal, setSavedSlowMeal] = useState<Macros | null>(null);
+  const [attachWait, setAttachWait] = useState(true);
+  const [saved, setSaved] = useState<SavedMeal | null>(null);
+
+  const wait = matchingWait(lastWait, now);
 
   const resetDraft = () => {
     setName("");
@@ -53,18 +66,34 @@ export default function MealsPage() {
     setItems(undefined);
     setSource("manual");
     setConfidence(undefined);
+    setSelected(null);
+    setGrams("100");
+    setAttachWait(true);
   };
 
   const applyEstimate = (estimate: VisionEstimate) => {
-    setMacros(normalizeMacros(estimate.totals));
+    const totals = normalizeMacros(estimate.totals);
+    if (!hasAnyMacro(totals) && estimate.items.length === 0) {
+      setStatus("No food was recognized. Try another photo or enter macros manually.");
+      return;
+    }
+    setMacros(totals);
     setItems(estimate.items);
     setConfidence(estimate.confidence);
     setSource("ai");
+    setSelected(null);
     if (!name) setName(estimate.items[0]?.name || "Photo meal");
+    setStatus(
+      totals.carbsG === null
+        ? "The estimate has no carb value. Check a label and enter it yourself."
+        : "Review and edit every value before saving.",
+    );
   };
 
-  const onPhoto = async (file: File | undefined) => {
-    if (!file) return;
+  const onPhoto = async (input: HTMLInputElement) => {
+    const file = input.files?.[0];
+    if (!file || busy) return;
+    setBusy(true);
     setStatus("Estimating macros from photo…");
     try {
       const image = await fileToCompressedDataUrl(file);
@@ -76,19 +105,25 @@ export default function MealsPage() {
       const data = (await response.json()) as VisionEstimate & { error?: string };
       if (!response.ok) throw new Error(data.error || "Estimate failed.");
       applyEstimate(data);
-      setStatus("Review and edit every value before saving.");
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Estimate failed.");
+    } finally {
+      // Lets the same photo be chosen again.
+      input.value = "";
+      setBusy(false);
     }
   };
 
   const onSearch = async () => {
-    if (!query.trim()) return;
+    if (!query.trim() || busy) return;
+    setBusy(true);
     setStatus("Searching foods…");
     try {
-      const response = await fetch(
-        `/api/nutrition/search?q=${encodeURIComponent(query.trim())}`,
-      );
+      const response = await fetch("/api/nutrition/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: query.trim() }),
+      });
       const data = (await response.json()) as {
         results?: NutritionHit[];
         error?: string;
@@ -97,36 +132,69 @@ export default function MealsPage() {
       setHits(data.results ?? []);
       setStatus(
         data.results?.length
-          ? "Pick a food, then adjust the grams."
+          ? "Pick a food, then set the grams you're eating."
           : "No matches. Try another name or enter macros manually.",
       );
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Search failed.");
+    } finally {
+      setBusy(false);
     }
   };
 
   const applyHit = (hit: NutritionHit) => {
-    const factor = (Number(grams) || 100) / 100;
+    setSelected(hit);
     setName(hit.brand ? `${hit.name} (${hit.brand})` : hit.name);
-    setMacros(scaleMacros(hit.per100g, factor));
+    setMacros(macrosForGrams(hit.per100g, grams));
     setSource("search");
     setConfidence(undefined);
     setItems(undefined);
+    setStatus(
+      hit.per100g.carbsG === null
+        ? "This entry has no carb value. Check the label and enter it yourself."
+        : "",
+    );
+  };
+
+  const onGrams = (next: string) => {
+    setGrams(next);
+    // Keep the macros in step with the weight, or the logged carbs are wrong.
+    if (selected) setMacros(macrosForGrams(selected.per100g, next));
   };
 
   const saveMeal = () => {
     const normalized = normalizeMacros(macros);
-    addMeal({
-      name: name.trim() || "Untitled meal",
+    if (!hasAnyMacro(normalized)) {
+      setStatus(
+        selected
+          ? "Enter the grams, or fill in at least one macro."
+          : "Fill in at least one macro before saving. Enter 0 if it really is 0.",
+      );
+      return;
+    }
+    const mealName = name.trim() || "Untitled meal";
+    const waitMinutes = wait && attachWait ? wait.minutes : undefined;
+    const ok = addMeal({
+      name: mealName,
       category,
       source,
       items,
       confidence,
+      waitMinutes,
       ...normalized,
     });
-    setSavedSlowMeal(normalized);
+    if (!ok) {
+      setStatus("This browser couldn't save the meal. Its storage may be full or blocked.");
+      return;
+    }
+    if (waitMinutes !== undefined) clearLastWait();
+    setSaved({ key: Date.now(), name: mealName, macros: normalized });
     resetDraft();
-    setStatus("Meal saved on this device.");
+    setStatus(
+      normalized.carbsG === null
+        ? "Meal saved on this device with carbs marked unknown."
+        : "Meal saved on this device.",
+    );
   };
 
   const tabs = useMemo(
@@ -165,17 +233,38 @@ export default function MealsPage() {
           })}
         </div>
 
-        {tab === "photo" ? (
+        {tab === "photo" && !settings.photoConsent ? (
+          <div className="rounded-2xl bg-accent-soft p-3 text-sm leading-6">
+            <p className="font-semibold">Before you send a photo</p>
+            <p className="mt-1">
+              Your photo is sent to {VISION_PROVIDER} in the United States to
+              estimate macros. T1Cue doesn&apos;t keep it, but {VISION_PROVIDER} may
+              hold it for up to 30 days, or longer if the law requires. Keep
+              people, faces and documents out of the shot.{" "}
+              <Link href="/privacy" className="underline">
+                Privacy Policy
+              </Link>
+            </p>
+            <button
+              type="button"
+              onClick={() => updateSettings({ photoConsent: true })}
+              className="mt-3 rounded-xl bg-accent px-3 py-2 text-sm font-semibold text-accent-fg"
+            >
+              I agree to send meal photos
+            </button>
+          </div>
+        ) : null}
+
+        {tab === "photo" && settings.photoConsent ? (
           <div className="space-y-3">
             <label className="block">
-              <span className="mb-2 block text-sm text-muted">
-                Snap a meal photo
-              </span>
+              <span className="mb-2 block text-sm text-muted">Snap a meal photo</span>
               <input
                 type="file"
                 accept="image/*"
                 capture="environment"
-                onChange={(event) => void onPhoto(event.target.files?.[0])}
+                disabled={busy}
+                onChange={(event) => void onPhoto(event.target)}
                 className="block w-full text-sm"
               />
             </label>
@@ -186,72 +275,115 @@ export default function MealsPage() {
               <input
                 type="file"
                 accept="image/*"
-                onChange={(event) => void onPhoto(event.target.files?.[0])}
+                disabled={busy}
+                onChange={(event) => void onPhoto(event.target)}
                 className="block w-full text-sm"
               />
             </label>
-            {confidence ? (
-              <p className="inline-flex rounded-full bg-accent-soft px-3 py-1 text-xs font-semibold uppercase tracking-wide">
-                Confidence: {confidence}
-              </p>
-            ) : null}
-            {source === "ai" ? (
-              <p className="rounded-2xl bg-amber-50 px-3 py-2 text-sm leading-6 text-amber-950 dark:bg-amber-950/40 dark:text-amber-50">
-                AI estimate (±15–30% variance). Always verify nutrition labels or
-                a food scale before making diabetes decisions.
-              </p>
-            ) : null}
           </div>
         ) : null}
 
         {tab === "search" ? (
           <div className="space-y-3">
-            <div className="flex gap-2">
+            <form
+              className="flex gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void onSearch();
+              }}
+            >
               <input
+                aria-label="Food name"
+                maxLength={80}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder="Oatmeal, yogurt, apple…"
-                className="flex-1 rounded-xl border border-line bg-background px-3 py-2 outline-none focus:border-accent"
+                className="min-w-0 flex-1 rounded-xl border border-line bg-background px-3 py-2 outline-none focus:border-accent"
               />
               <button
-                type="button"
-                onClick={() => void onSearch()}
+                type="submit"
+                disabled={busy}
                 className="rounded-xl bg-accent px-3 py-2 text-sm font-semibold text-accent-fg"
               >
                 Search
               </button>
-            </div>
+            </form>
             <label className="block text-sm">
-              <span className="mb-1 block text-muted">Grams</span>
+              <span className="mb-1 block text-muted">Grams you&apos;re eating</span>
               <input
                 type="number"
                 min={1}
                 value={grams}
-                onChange={(event) => setGrams(event.target.value)}
+                onChange={(event) => onGrams(event.target.value)}
                 className="w-28 rounded-xl border border-line bg-background px-3 py-2"
               />
             </label>
+            {selected ? (
+              <p className="text-xs leading-5 text-muted">
+                Changing the grams recalculates every macro below.
+              </p>
+            ) : null}
             <ul className="space-y-2">
               {hits.map((hit) => (
                 <li key={hit.id}>
                   <button
                     type="button"
                     onClick={() => applyHit(hit)}
-                    className="w-full rounded-2xl border border-line px-3 py-2 text-left text-sm"
+                    aria-pressed={selected?.id === hit.id}
+                    className={`w-full rounded-2xl border px-3 py-2 text-left text-sm ${
+                      selected?.id === hit.id ? "border-accent bg-accent-soft" : "border-line"
+                    }`}
                   >
-                    <span className="font-medium">{hit.name}</span>
+                    <span className="font-medium">
+                      {hit.name}
+                      {hit.brand ? ` (${hit.brand})` : ""}
+                    </span>
                     <span className="mt-1 block text-xs text-muted">
-                      {hit.source.toUpperCase()} · {hit.servingLabel} ·{" "}
-                      {hit.per100g.carbsG}g carbs / 100g
+                      {hit.source === "usda" ? "USDA" : "Open Food Facts"} · carbs{" "}
+                      {formatMacro(hit.per100g.carbsG)} per 100 g
                     </span>
                   </button>
                 </li>
               ))}
             </ul>
+            <p className="text-xs leading-5 text-muted">
+              Data: USDA FoodData Central and{" "}
+              <a
+                href="https://world.openfoodfacts.org"
+                target="_blank"
+                rel="noreferrer"
+                className="underline"
+              >
+                Open Food Facts
+              </a>{" "}
+              (
+              <a
+                href="https://opendatacommons.org/licenses/odbl/1-0/"
+                target="_blank"
+                rel="noreferrer"
+                className="underline"
+              >
+                ODbL
+              </a>
+              ). Entries can be wrong, so check the label.
+            </p>
           </div>
         ) : null}
 
         <div className="mt-4 space-y-3">
+          {source === "ai" ? (
+            <div className="space-y-2">
+              {confidence ? (
+                <p className="inline-flex rounded-full bg-accent-soft px-3 py-1 text-xs font-semibold uppercase tracking-wide">
+                  Confidence: {confidence}
+                </p>
+              ) : null}
+              <p className="rounded-2xl bg-amber-50 px-3 py-2 text-sm leading-6 text-amber-950 dark:bg-amber-950/40 dark:text-amber-50">
+                AI estimate (±15–30% variance). Always verify nutrition labels or a
+                food scale before making diabetes decisions.
+              </p>
+            </div>
+          ) : null}
           <label className="block text-sm">
             <span className="mb-1 block text-muted">Meal name</span>
             <input
@@ -274,31 +406,27 @@ export default function MealsPage() {
               ))}
             </select>
           </label>
-          <MacroFields
-            value={macros}
-            onChange={(next) => {
-              const autoNet =
-                next.carbsG !== macros.carbsG || next.fiberG !== macros.fiberG;
-              setMacros(
-                normalizeMacros({
-                  ...next,
-                  netCarbsG: autoNet
-                    ? Math.max(0, next.carbsG - next.fiberG)
-                    : next.netCarbsG,
-                }),
-              );
-            }}
-          />
+          <MacroFields value={macros} onChange={setMacros} />
+          <p className="text-xs leading-5 text-muted">
+            Leave a value blank if you don&apos;t know it. Blank is saved as unknown,
+            not 0.
+          </p>
           <SlowAbsorptionAlert
+            key={`draft-${saved?.key ?? 0}`}
             macros={macros}
-            onStart={(hours) =>
-              startTimer({
-                kind: "digestion",
-                label: `${hours}h digestion check-in`,
-                durationMs: hours * 60 * 60 * 1000,
-              })
-            }
+            mealName={name.trim() || undefined}
           />
+          {wait ? (
+            <label className="flex items-start gap-2 text-sm leading-6">
+              <input
+                type="checkbox"
+                checked={attachWait}
+                onChange={(event) => setAttachWait(event.target.checked)}
+                className="mt-1 h-4 w-4"
+              />
+              Add your last {wait.minutes} min wait to this meal
+            </label>
+          ) : null}
           <button
             type="button"
             onClick={saveMeal}
@@ -306,20 +434,17 @@ export default function MealsPage() {
           >
             Save meal
           </button>
-          {status ? <p className="text-sm text-muted">{status}</p> : null}
+          <p role="status" className="text-sm text-muted">
+            {status}
+          </p>
         </div>
       </section>
 
-      {savedSlowMeal ? (
+      {saved ? (
         <SlowAbsorptionAlert
-          macros={savedSlowMeal}
-          onStart={(hours) =>
-            startTimer({
-              kind: "digestion",
-              label: `${hours}h digestion check-in`,
-              durationMs: hours * 60 * 60 * 1000,
-            })
-          }
+          key={`saved-${saved.key}`}
+          macros={saved.macros}
+          mealName={saved.name}
         />
       ) : null}
     </div>

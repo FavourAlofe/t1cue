@@ -1,14 +1,17 @@
 "use client";
 
-import { MACRO_FIELDS } from "@/lib/macros";
+import { NumberField } from "@/components/number-field";
+import { deriveNetCarbs, MACRO_FIELDS } from "@/lib/macros";
 import type { Macros } from "@/lib/types";
 
 export function MacroFields({
   value,
   onChange,
+  placeholder,
 }: {
   value: Macros;
   onChange: (next: Macros) => void;
+  placeholder?: string;
 }) {
   return (
     <div className="grid grid-cols-2 gap-3">
@@ -17,19 +20,16 @@ export function MacroFields({
           <span className="mb-1 block text-muted">
             {field.label} ({field.unit})
           </span>
-          <input
-            type="number"
-            min={0}
-            step="0.1"
-            inputMode="decimal"
+          <NumberField
             value={value[field.key]}
-            onChange={(event) =>
-              onChange({
-                ...value,
-                [field.key]: Number(event.target.value),
-              })
-            }
-            className="w-full rounded-xl border border-line bg-background px-3 py-2 text-foreground outline-none focus:border-accent"
+            placeholder={placeholder}
+            onChange={(amount) => {
+              const next = { ...value, [field.key]: amount };
+              if (field.key === "carbsG" || field.key === "fiberG") {
+                next.netCarbsG = deriveNetCarbs(next.carbsG, next.fiberG);
+              }
+              onChange(next);
+            }}
           />
         </label>
       ))}

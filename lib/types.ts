@@ -15,14 +15,17 @@ export type TimerKind = "prebolus" | "rescue" | "digestion";
 
 export type Confidence = "high" | "medium" | "low";
 
+/** `null` means "unknown". Never show or total an unknown value as 0. */
+export type MacroValue = number | null;
+
 export type Macros = {
-  carbsG: number;
-  sugarG: number;
-  fiberG: number;
-  netCarbsG: number;
-  proteinG: number;
-  fatG: number;
-  calories: number;
+  carbsG: MacroValue;
+  sugarG: MacroValue;
+  fiberG: MacroValue;
+  netCarbsG: MacroValue;
+  proteinG: MacroValue;
+  fatG: MacroValue;
+  calories: MacroValue;
 };
 
 export type FoodItem = {
@@ -50,8 +53,24 @@ export type ActiveTimer = {
   durationMs: number;
   startedAt: number;
   endTimestamp: number;
-  completed: boolean;
-  notified: boolean;
+  /** When the finish alert first fired. Stops it replaying after a reload. */
+  alertedAt?: number;
+};
+
+export type TimerView = ActiveTimer & { completed: boolean };
+
+/** The latest pre-bolus wait, offered when the next meal is saved. */
+export type LastWait = {
+  timerId: string;
+  startedAt: number;
+  minutes: number;
+};
+
+export type SiteReminder = {
+  changedAt: number;
+  intervalDays: number;
+  /** The due time that was already announced, so it is announced once. */
+  alertedFor?: number;
 };
 
 export type DailyTargets = Macros;
@@ -60,6 +79,8 @@ export type Settings = {
   theme: ThemePreference;
   targets: DailyTargets;
   notificationsEnabled: boolean;
+  /** The person agreed to send meal photos to the vision provider. */
+  photoConsent: boolean;
 };
 
 export type VisionEstimate = {

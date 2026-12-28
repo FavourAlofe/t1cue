@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { useApp } from "@/components/providers";
 import { formatWhen } from "@/lib/format";
+import { formatMacro } from "@/lib/macros";
 import { smoothWaitInsights } from "@/lib/insights";
 import type { OutcomeTag } from "@/lib/types";
 
@@ -12,6 +13,7 @@ export default function JournalPage() {
   const { meals, updateMeal, deleteMeal } = useApp();
   const insights = useMemo(() => smoothWaitInsights(meals), [meals]);
   const [openId, setOpenId] = useState<string | null>(meals[0]?.id ?? null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   return (
     <div className="space-y-4">
@@ -27,11 +29,16 @@ export default function JournalPage() {
             {insights.map((item) => (
               <li key={item.category} className="rounded-2xl bg-accent-soft px-3 py-2">
                 {item.category}: {item.averageWaitMinutes} min avg on Smooth logs
-                <span className="text-muted"> · {item.sampleSize}</span>
+                <span className="text-muted"> · {item.sampleSize}{" "}
+                  {item.sampleSize === 1 ? "log" : "logs"}</span>
               </li>
             ))}
           </ul>
         )}
+        <p className="mt-3 text-xs leading-5 text-muted">
+          A summary of your own logs, not a recommendation. Talk to your care team
+          before changing your routine.
+        </p>
       </section>
 
       {meals.length === 0 ? (
@@ -48,12 +55,13 @@ export default function JournalPage() {
             <button
               type="button"
               onClick={() => setOpenId(open ? null : meal.id)}
+              aria-expanded={open}
               className="w-full text-left"
             >
               <p className="font-semibold">{meal.name}</p>
               <p className="mt-1 text-xs text-muted">
-                {formatWhen(meal.createdAt)} · {meal.category} · {meal.carbsG}g
-                carbs
+                {formatWhen(meal.createdAt)} · {meal.category} · carbs{" "}
+                {formatMacro(meal.carbsG)}
                 {meal.outcome ? ` · ${meal.outcome}` : ""}
               </p>
             </button>
@@ -82,7 +90,12 @@ export default function JournalPage() {
                     <button
                       key={outcome}
                       type="button"
-                      onClick={() => updateMeal(meal.id, { outcome })}
+                      aria-pressed={meal.outcome === outcome}
+                      onClick={() =>
+                        updateMeal(meal.id, {
+                          outcome: meal.outcome === outcome ? undefined : outcome,
+                        })
+                      }
                       className={`rounded-full px-3 py-1 text-xs font-semibold ${
                         meal.outcome === outcome
                           ? "bg-accent text-accent-fg"
@@ -104,13 +117,32 @@ export default function JournalPage() {
                     className="w-full rounded-xl border border-line bg-background px-3 py-2"
                   />
                 </label>
-                <button
-                  type="button"
-                  onClick={() => deleteMeal(meal.id)}
-                  className="text-sm text-muted"
-                >
-                  Delete meal
-                </button>
+                {confirmDeleteId === meal.id ? (
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => deleteMeal(meal.id)}
+                      className="rounded-xl bg-red-700 px-3 py-2 text-sm font-semibold text-white"
+                    >
+                      Delete for good
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="rounded-xl border border-line px-3 py-2 text-sm"
+                    >
+                      Keep meal
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteId(meal.id)}
+                    className="text-sm text-muted underline"
+                  >
+                    Delete meal
+                  </button>
+                )}
               </div>
             ) : null}
           </section>
