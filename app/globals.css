@@ -1,0 +1,55 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --background: #f4f7f6;
+  --foreground: #14221f;
+  --surface: #ffffff;
+  --muted: #5b6b66;
+  --line: #d7e2de;
+  --accent: #0f766e;
+  --accent-fg: #f4fffc;
+  --accent-soft: #d7f3ee;
+}
+
+.dark {
+  --background: #0c1211;
+  --foreground: #e8f0ed;
+  --surface: #15201e;
+  --muted: #9aada6;
+  --line: #2a3a36;
+  --accent: #2dd4bf;
+  --accent-fg: #06201c;
+  --accent-soft: #16332e;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-surface: var(--surface);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+html,
+body {
+  background: var(--background);
+  color: var(--foreground);
+}
+
+html {
+  scroll-padding-bottom: 7rem;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
