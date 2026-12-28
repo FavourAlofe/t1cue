@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { useApp } from "@/components/providers";
 import { TimerAlerts } from "@/components/timer-alerts";
-import { DISCLAIMER } from "@/lib/legal";
+import { DISCLAIMER, GITHUB_PROFILE_URL } from "@/lib/legal";
 import type { ThemePreference } from "@/lib/types";
 
 const NAV = [
@@ -78,6 +78,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <Link href="/terms" className="underline">
             Terms
           </Link>
+        </p>
+        <p className="mt-1">
+          Made by{" "}
+          <a
+            href={GITHUB_PROFILE_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="underline"
+          >
+            FavourAlofe
+          </a>
         </p>
       </footer>
 
